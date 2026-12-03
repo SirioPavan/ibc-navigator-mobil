@@ -1,2 +1,3 @@
-# ibc-navigator-mobil
-IBC Navigator mobil – Demo der iPhone-App (Fantasiedaten, nur Programmcode)
+# IBC Navigator mobil – Demo
+
+Demo der iPhone-App mit Fantasiedaten (keine echten Projekte). Nur Programmcode, keine Daten.
