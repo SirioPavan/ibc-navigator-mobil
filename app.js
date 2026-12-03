@@ -32,8 +32,8 @@ let KONTO = null;      // Microsoft-Konto { name, mail }
 let UI = { aufgWer: store.get('ibc.m.aufgWer') || 'ich', aufgUeber: false, suche: '' };
 
 // ------------------------------------------------------------ Anmeldung (Microsoft Entra ID, Autorisierungscode mit PKCE)
-const SCOPE = 'openid profile offline_access User.Read Files.Read.All';
-const eingerichtet = () => !!(K.lokal || (K.tenantId && K.clientId && K.datenLink));
+const SCOPE = 'openid profile offline_access User.Read Files.Read.All Sites.Read.All';
+const eingerichtet = () => !!(K.lokal || (K.tenantId && K.clientId && (K.datenLink || K.datenOrt)));
 const authUrl = (teil) => `https://login.microsoftonline.com/${encodeURIComponent(K.tenantId)}/oauth2/v2.0/${teil}`;
 const rueckUrl = () => location.origin + location.pathname.replace(/index\.html$/, '');
 const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -121,13 +121,32 @@ async function parallel(liste, fn, n = 8) {
   return out;
 }
 
+// Datenordner finden: über eine feste Kennung (datenOrt: { driveId, itemId }), einen Freigabelink (…/:f:/…)
+// oder die normale Ordneradresse https://<firma>.sharepoint.com/sites/<Website>/<Bibliothek>/<Pfad>
+let ORT = null;
+async function ordnerFinden() {
+  if (K.datenOrt) return K.datenOrt;
+  const link = K.datenLink.trim();
+  if (/\/:[a-z]:\//i.test(link)) { const w = await graph('/shares/' + shareId(link) + '/driveItem'); return { driveId: w.parentReference.driveId, itemId: w.id }; }
+  const u = new URL(link);
+  const teile = decodeURIComponent(u.pathname).split('/').filter(Boolean); // sites, Website, Bibliothek, …Pfad
+  if (teile[0] !== 'sites' && teile[0] !== 'teams') throw new Error('Ordneradresse nicht erkannt.');
+  const site = await graph(`/sites/${u.hostname}:/${teile[0]}/${encodeURIComponent(teile[1])}?$select=id`);
+  const drives = (await graph(`/sites/${site.id}/drives?$select=id,name,webUrl`)).value;
+  const lib = drives.find((d) => decodeURIComponent(new URL(d.webUrl).pathname).split('/').filter(Boolean)[2] === teile[2] || d.name === teile[2]);
+  if (!lib) throw new Error('Dokumentbibliothek «' + teile[2] + '» nicht gefunden.');
+  const pfad = teile.slice(3).map(encodeURIComponent).join('/');
+  const item = await graph(`/drives/${lib.id}/root:/${pfad}?$select=id`);
+  return { driveId: lib.id, itemId: item.id };
+}
+
 async function ladeSharePoint() {
-  let wurzel;
-  try { wurzel = await graph('/shares/' + shareId(K.datenLink) + '/driveItem'); } catch (e) {
+  try { ORT = ORT || await ordnerFinden(); } catch (e) {
     if (e instanceof AnmeldungNoetig) throw e;
     throw new Error(e.status === 403 || e.status === 404 ? 'Kein Zugriff auf den Navigator-Ordner in SharePoint. Bitte beim Administrator Zugriff anfragen.' : e.message);
   }
-  const d = wurzel.parentReference.driveId;
+  const wurzel = { id: ORT.itemId };
+  const d = ORT.driveId;
   const oben = await kinder(d, wurzel.id);
   const datei = (n) => oben.find((k) => k.file && k.name === n);
   const ordner = (n) => oben.find((k) => k.folder && k.name === n);
@@ -356,7 +375,7 @@ function kontoView() {
     <section class="karte"><h2>Über diese App</h2>
       <p class="klein">Nur lesen: Ändern, Erfassen und Einstellungen im IBC Navigator auf dem PC. Die Daten kommen bei jedem Öffnen frisch aus SharePoint
         und werden auf dem iPhone nicht gespeichert. Die Anmeldung gilt 24 Stunden.</p>
-      <p class="klein">Version ${VERSION_MOBIL}</p></section>`;
+      <p class="klein">Version ${VERSION_MOBIL}${ORT && !K.datenOrt ? `<br>Ordner-Kennung: <code id="ort">${esc(JSON.stringify(ORT))}</code>` : ''}</p></section>`;
 }
 
 // ------------------------------------------------------------ Ereignisse
