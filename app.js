@@ -2,8 +2,9 @@
 /* IBC Navigator mobil – Web-App fürs iPhone (zum Home-Bildschirm hinzufügen). Nur lesen.
    Anmeldung mit dem Microsoft-Konto (OAuth 2.0 mit PKCE, ohne Bibliothek), Daten direkt aus dem
    SharePoint-Ordner des Navigators über Microsoft Graph. Kein eigener Server; Daten werden nicht gespeichert. */
-const VERSION_MOBIL = '2026.12.03.1';
+const VERSION_MOBIL = '2026.12.03.2';
 const K = window.KONFIG || {};
+const P = K.demo ? 'ibc.demo.' : 'ibc.app.'; // eigener Speicher für Demo und App (gleiche Domain)
 
 // ------------------------------------------------------------ Hilfen
 const $ = (s, el = document) => el.querySelector(s);
@@ -29,7 +30,7 @@ const PHASEN = { 1: 'Bauprojekt', 2: 'Baugesuch', 3: 'Verkaufsstart & AVOR', 4: 
 let S = null;          // { team, projekte, aufgaben, geladen }
 let ICH = null;        // Person im Team (id)
 let KONTO = null;      // Microsoft-Konto { name, mail }
-let UI = { aufgWer: store.get('ibc.m.aufgWer') || 'ich', aufgUeber: false, suche: '' };
+let UI = { aufgWer: store.get(P + 'aufgWer') || 'ich', aufgUeber: false, suche: '' };
 
 // ------------------------------------------------------------ Anmeldung (Microsoft Entra ID, Autorisierungscode mit PKCE)
 const SCOPE = 'openid profile offline_access User.Read Files.Read.All Sites.Read.All';
@@ -45,7 +46,7 @@ async function anmelden() {
   const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
   const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
   const state = b64url(crypto.getRandomValues(new Uint8Array(16)));
-  store.set('ibc.m.pkce', JSON.stringify({ verifier, state }));
+  store.set(P + 'pkce', JSON.stringify({ verifier, state }));
   const q = new URLSearchParams({
     client_id: K.clientId, response_type: 'code', redirect_uri: rueckUrl(), response_mode: 'query',
     scope: SCOPE, state, code_challenge: challenge, code_challenge_method: 'S256', prompt: 'select_account',
@@ -56,8 +57,8 @@ async function anmelden() {
 async function rueckkehrVerarbeiten() {
   const q = new URLSearchParams(location.search);
   if (!q.has('code') && !q.has('error')) return;
-  const pk = JSON.parse(store.get('ibc.m.pkce') || '{}');
-  store.del('ibc.m.pkce');
+  const pk = JSON.parse(store.get(P + 'pkce') || '{}');
+  store.del(P + 'pkce');
   history.replaceState(null, '', rueckUrl() + location.hash);
   if (q.get('error')) throw new Error((q.get('error_description') || q.get('error')).split('\n')[0]);
   if (!pk.state || q.get('state') !== pk.state) throw new Error('Die Anmeldung konnte nicht bestätigt werden. Bitte erneut anmelden.');
@@ -72,20 +73,20 @@ async function tokenHolen(werte) {
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error((j.error_description || j.error || 'Anmeldung fehlgeschlagen').split('\r\n')[0]);
   TOKEN = { wert: j.access_token, bis: Date.now() + ((j.expires_in || 3600) - 120) * 1000 };
-  if (j.refresh_token) store.set('ibc.m.rt', j.refresh_token); // gilt bei Web-Apps 24 h, danach neu anmelden
+  if (j.refresh_token) store.set(P + 'rt', j.refresh_token); // gilt bei Web-Apps 24 h, danach neu anmelden
 }
 
 async function zugriff() {
   if (TOKEN && TOKEN.bis > Date.now()) return TOKEN.wert;
-  const rt = store.get('ibc.m.rt');
+  const rt = store.get(P + 'rt');
   if (!rt) throw new AnmeldungNoetig();
-  try { await tokenHolen({ grant_type: 'refresh_token', refresh_token: rt }); } catch { store.del('ibc.m.rt'); throw new AnmeldungNoetig(); }
+  try { await tokenHolen({ grant_type: 'refresh_token', refresh_token: rt }); } catch { store.del(P + 'rt'); throw new AnmeldungNoetig(); }
   return TOKEN.wert;
 }
 
 function abmelden() {
   TOKEN = null; S = null; KONTO = null; ICH = null;
-  store.del('ibc.m.rt'); store.del('ibc.m.ich');
+  store.del(P + 'rt'); store.del(P + 'ich');
   location.hash = '#/uebersicht'; render();
 }
 
@@ -177,13 +178,13 @@ async function laden() {
     const plus = (t) => { const d = new Date(); d.setDate(d.getDate() + t); return d.toISOString().slice(0, 10); };
     const aufgaben = (roh.aufgaben || []).map((a) => (a.tage != null ? { ...a, termin: plus(a.tage) } : a));
     S = { team, projekte, aufgaben, geladen: new Date() };
-    if (K.demo && !store.get('ibc.m.ich')) store.set('ibc.m.ich', 'mf');
+    if (K.demo && !store.get(P + 'ich')) store.set(P + 'ich', 'mf');
     ICH = personBestimmen();
   } finally { $('#neu').classList.remove('dreht'); }
 }
 
 function personBestimmen() {
-  const gewaehlt = store.get('ibc.m.ich');
+  const gewaehlt = store.get(P + 'ich');
   if (gewaehlt && S.team.some((t) => t.id === gewaehlt)) return gewaehlt;
   if (!KONTO) return null;
   const n = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
@@ -229,7 +230,7 @@ function render() {
   }
   if (!S) {
     $('#tabs').hidden = true;
-    if (!K.lokal && !store.get('ibc.m.rt') && !TOKEN) {
+    if (!K.lokal && !store.get(P + 'rt') && !TOKEN) {
       main.innerHTML = `<div class="anmelden"><span class="logo gross">ibc</span><h1>IBC Navigator</h1>
         <p>Projekte, Kosten und Pendenzen – unterwegs, nur lesen.</p>
         <button class="btn" id="login">Mit Microsoft anmelden</button>
@@ -385,9 +386,9 @@ document.addEventListener('click', (e) => {
   if (e.target.id === 'abmelden') abmelden();
 });
 document.addEventListener('change', (e) => {
-  if (e.target.id === 'f-wer') { UI.aufgWer = e.target.value; store.set('ibc.m.aufgWer', UI.aufgWer); render(); }
+  if (e.target.id === 'f-wer') { UI.aufgWer = e.target.value; store.set(P + 'aufgWer', UI.aufgWer); render(); }
   if (e.target.id === 'f-ueber') { UI.aufgUeber = e.target.checked; render(); }
-  if (e.target.id === 'f-ich') { ICH = e.target.value || null; if (ICH) store.set('ibc.m.ich', ICH); else store.del('ibc.m.ich'); toast('Gespeichert'); render(); }
+  if (e.target.id === 'f-ich') { ICH = e.target.value || null; if (ICH) store.set(P + 'ich', ICH); else store.del(P + 'ich'); toast('Gespeichert'); render(); }
 });
 document.addEventListener('input', (e) => {
   if (e.target.id !== 'suche') return;
@@ -416,5 +417,5 @@ async function aktualisieren(meldung) {
   render();
   if (!eingerichtet()) return;
   try { await rueckkehrVerarbeiten(); } catch (e) { toast(e.message, 'err', 8000); }
-  if (K.lokal || TOKEN || store.get('ibc.m.rt')) { render(); await aktualisieren(); }
+  if (K.lokal || TOKEN || store.get(P + 'rt')) { render(); await aktualisieren(); }
 })();
