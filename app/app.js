@@ -2,7 +2,7 @@
 /* IBC Navigator mobil – Web-App fürs iPhone (zum Home-Bildschirm hinzufügen). Nur lesen.
    Anmeldung mit dem Microsoft-Konto (OAuth 2.0 mit PKCE, ohne Bibliothek), Daten direkt aus dem
    SharePoint-Ordner des Navigators über Microsoft Graph. Kein eigener Server; Daten werden nicht gespeichert. */
-const VERSION_MOBIL = '2026.12.03.2';
+const VERSION_MOBIL = '2026.12.05.1';
 const K = window.KONFIG || {};
 const P = K.demo ? 'ibc.demo.' : 'ibc.app.'; // eigener Speicher für Demo und App (gleiche Domain)
 
@@ -244,7 +244,7 @@ function render() {
   const meine = ICH ? S.aufgaben.filter((a) => a.zustaendig === ICH && offen(a)) : [];
   $('#badge').textContent = meine.length || '';
   const views = { uebersicht, projekte: projekteView, projekt: () => projektView(decodeURIComponent(arg || '')), aufgaben: aufgabenView, ich: kontoView };
-  $('#titel').textContent = { projekt: projekt(decodeURIComponent(arg || ''))?.name || 'Projekt', projekte: 'Projekte', aufgaben: 'Aufgaben', ich: 'Konto' }[route] || 'IBC Navigator';
+  $('#titel').textContent = { projekt: projekt(decodeURIComponent(arg || ''))?.name || 'Projekt', projekte: 'Projekte', aufgaben: 'Pendenzen', ich: 'Konto' }[route] || 'IBC Navigator';
   main.innerHTML = (K.demo ? '<div class="demo">Demo mit Fantasiedaten – keine echten Projekte</div>' : '') + (views[route] || uebersicht)();
   if (route + arg !== render.zuletzt) window.scrollTo(0, 0);
   render.zuletzt = route + arg;
@@ -265,8 +265,8 @@ function uebersicht() {
       <div class="kpi"><small>Meine offenen</small><b>${meine.length}</b><span class="${meine.filter(ueberfaellig).length ? 'pos' : ''}">${meine.filter(ueberfaellig).length} überfällig</span></div>
     </div>
     ${ueberKarte(ueber)}
-    <section class="karte"><h2>Meine nächsten Aufgaben</h2>
-      ${ICH ? (meine.length ? meine.slice(0, 5).map(aufgabeZeile).join('') : '<p class="klein">Keine offenen Aufgaben.</p>')
+    <section class="karte"><h2>Meine nächsten Pendenzen</h2>
+      ${ICH ? (meine.length ? meine.slice(0, 5).map(aufgabeZeile).join('') : '<p class="klein">Keine offenen Pendenzen.</p>')
         : '<p class="klein">Ihr Konto ist noch keiner Person im Team zugeordnet. <a href="#/ich">Zuordnen →</a></p>'}</section>
     ${sprung.length ? `<section class="karte"><h2>Prognose gestiegen</h2>${sprung.slice(0, 5).map(({ p, k }) => `
       <a class="zeile" href="#/projekt/${encodeURIComponent(p.id)}"><div class="t"><b>${esc(p.name)}</b><small>seit ${datum(k.vorDatum)} · ${proz(k.delta / k.kv)} vom KV</small></div>
@@ -329,7 +329,7 @@ function projektView(id) {
         <div class="gk"><b>${esc(g.bkp)} ${esc(g.bez || '')}</b><span class="${abwKlasse(g.kv ? a : 0)}">${g.kv ? proz(a) : ''}</span></div>
         <div class="gb"><i class="kv" style="width:${(g.kv / maxG) * 100}%"></i><i class="pr ${g.kv && g.prognose > g.kv * 1.005 ? 'hoch' : ''}" style="width:${(g.prognose / maxG) * 100}%"></i></div>
         <div class="gw klein">${chf(g.kv)} → <b>${chf(g.prognose)}</b></div></div>`; }).join('')}</section>` : '<p class="klein">Noch kein Baukostenstand.</p>'}
-    <section class="karte"><h2>Offene Aufgaben <span class="klein">${auf.length}</span></h2>${auf.map(aufgabeZeile).join('') || '<p class="klein">Keine.</p>'}</section>`;
+    <section class="karte"><h2>Offene Pendenzen <span class="klein">${auf.length}</span></h2>${auf.map(aufgabeZeile).join('') || '<p class="klein">Keine.</p>'}</section>`;
 }
 
 function aufgabeZeile(a) {
@@ -356,13 +356,13 @@ function aufgabenView() {
   l.sort((a, b) => (a.termin || '9').localeCompare(b.termin || '9'));
   const teamOpt = S.team.filter((t) => !t.inaktiv || t.id === UI.aufgWer);
   return `<div class="filter">
-      <select id="f-wer"><option value="ich" ${UI.aufgWer === 'ich' ? 'selected' : ''}>Meine Aufgaben</option>
+      <select id="f-wer"><option value="ich" ${UI.aufgWer === 'ich' ? 'selected' : ''}>Meine Pendenzen</option>
         <option value="" ${UI.aufgWer === '' ? 'selected' : ''}>Ganzes Team</option>
         ${teamOpt.map((t) => `<option value="${esc(t.id)}" ${UI.aufgWer === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
       <label class="schalter"><input type="checkbox" id="f-ueber" ${UI.aufgUeber ? 'checked' : ''}> nur überfällige (${nUeber})</label>
     </div>
     ${UI.aufgWer === 'ich' && !ICH ? '<p class="klein">Ihr Konto ist noch keiner Person zugeordnet. <a href="#/ich">Zuordnen →</a></p>' : ''}
-    <section class="karte">${l.map(aufgabeZeile).join('') || '<p class="klein">Keine offenen Aufgaben.</p>'}</section>`;
+    <section class="karte">${l.map(aufgabeZeile).join('') || '<p class="klein">Keine offenen Pendenzen.</p>'}</section>`;
 }
 
 function kontoView() {
@@ -371,7 +371,7 @@ function kontoView() {
         : K.lokal ? '<p>Testbetrieb mit lokalen Daten.</p>' : `<p><b>${esc(KONTO?.name || '–')}</b><br><span class="klein">${esc(KONTO?.mail || '')}</span></p>`}
       <label class="klein" for="f-ich">Ich bin im Team</label>
       <select id="f-ich"><option value="">– bitte wählen –</option>${S.team.filter((t) => !t.inaktiv).map((t) => `<option value="${esc(t.id)}" ${ICH === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
-      <p class="klein">Bestimmt «Meine Aufgaben». Wird automatisch über Name bzw. E-Mail zugeordnet.</p>
+      <p class="klein">Bestimmt «Meine Pendenzen». Wird automatisch über Name bzw. E-Mail zugeordnet.</p>
       ${K.lokal ? '' : '<button class="btn leer" id="abmelden">Abmelden</button>'}</section>
     <section class="karte"><h2>Über diese App</h2>
       <p class="klein">Nur lesen: Ändern, Erfassen und Einstellungen im IBC Navigator auf dem PC. Die Daten kommen bei jedem Öffnen frisch aus SharePoint
