@@ -2,7 +2,7 @@
 /* IBC Navigator mobil – Web-App fürs iPhone (zum Home-Bildschirm hinzufügen). Nur lesen.
    Anmeldung mit dem Microsoft-Konto (OAuth 2.0 mit PKCE, ohne Bibliothek), Daten direkt aus dem
    SharePoint-Ordner des Navigators über Microsoft Graph. Kein eigener Server; Daten werden nicht gespeichert. */
-const VERSION_MOBIL = '2026.12.05.1';
+const VERSION_MOBIL = '2026.12.05.2';
 const K = window.KONFIG || {};
 const P = K.demo ? 'ibc.demo.' : 'ibc.app.'; // eigener Speicher für Demo und App (gleiche Domain)
 
@@ -259,7 +259,7 @@ function uebersicht() {
   const std = new Date().getHours();
   return `<h1 class="gruss">${std < 11 ? 'Guten Morgen' : std < 18 ? 'Guten Tag' : 'Guten Abend'}${ICH ? ', ' + esc(name(ICH).split(' ')[0]) : ''}</h1>
     <div class="kpis">
-      <div class="kpi"><small>Projekte</small><b>${rows.length}</b></div>
+      <div class="kpi"><small>Projekte</small><b>${S.projekte.length}</b></div>
       <div class="kpi akzent"><small>Prognose</small><b>${mio(pr)}</b><span class="${abwKlasse(kv ? (pr - kv) / kv : 0)}">${proz(kv ? (pr - kv) / kv : 0)} ggü. KV</span></div>
       <div class="kpi"><small>Bezahlt</small><b>${Math.round(pr ? (za / pr) * 100 : 0)} %</b><span>CHF ${mio(za)}</span></div>
       <div class="kpi"><small>Meine offenen</small><b>${meine.length}</b><span class="${meine.filter(ueberfaellig).length ? 'pos' : ''}">${meine.filter(ueberfaellig).length} überfällig</span></div>
