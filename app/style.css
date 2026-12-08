@@ -108,3 +108,8 @@ input[type=search],select{width:100%;font:inherit;font-size:16px;padding:10px 12
 #toast.zeigen{opacity:1;transform:none}
 #toast.err{background:var(--rot)}
 code{background:#fff;padding:1px 4px;border-radius:4px}
+.navlogin{display:flex;flex-direction:column;gap:6px;text-align:left;max-width:340px;margin:22px auto 8px}
+.navlogin select,.navlogin input{width:100%;font:inherit;font-size:16px;padding:10px 12px;border:1px solid var(--linie);border-radius:10px;background:#fff;color:var(--anthrazit);margin:0;box-sizing:border-box;-webkit-appearance:none;appearance:none}
+.navlogin label{margin-top:8px}
+.navlogin .btn{margin-top:16px}
+.navlogin .fehler{color:#c0392b;min-height:1.2em;margin:6px 0 0;text-align:center}

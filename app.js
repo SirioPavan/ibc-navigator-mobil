@@ -1,8 +1,9 @@
 'use strict';
-/* IBC Navigator mobil – Web-App fürs iPhone (zum Home-Bildschirm hinzufügen). Nur lesen.
-   Anmeldung mit dem Microsoft-Konto (OAuth 2.0 mit PKCE, ohne Bibliothek), Daten direkt aus dem
-   SharePoint-Ordner des Navigators über Microsoft Graph. Kein eigener Server; Daten werden nicht gespeichert. */
-const VERSION_MOBIL = '2026.12.05.2';
+/* IBC Navigator mobil – Web-App für iPhone und Android (zum Startbildschirm hinzufügen). Nur lesen.
+   Anmeldung in zwei Schritten: 1. Microsoft-Konto (OAuth 2.0 mit PKCE, ohne Bibliothek) für den Zugriff auf den
+   SharePoint-Ordner des Navigators (Microsoft Graph), 2. Person und persönliches Navigator-Passwort wie am PC
+   (PBKDF2-Prüfung gegen team.json im Gerät). Kein eigener Server; Daten werden nicht gespeichert. */
+const VERSION_MOBIL = '2026.12.08.1';
 const K = window.KONFIG || {};
 const P = K.demo ? 'ibc.demo.' : 'ibc.app.'; // eigener Speicher für Demo und App (gleiche Domain)
 
@@ -30,6 +31,7 @@ const PHASEN = { 1: 'Bauprojekt', 2: 'Baugesuch', 3: 'Verkaufsstart & AVOR', 4: 
 let S = null;          // { team, projekte, aufgaben, geladen }
 let ICH = null;        // Person im Team (id)
 let KONTO = null;      // Microsoft-Konto { name, mail }
+let PW = {};           // Passwort-Hashes aus team.json pro Person – nur im Speicher, nie gespeichert oder angezeigt
 let UI = { aufgWer: store.get(P + 'aufgWer') || 'ich', aufgUeber: false, suche: '' };
 
 // ------------------------------------------------------------ Anmeldung (Microsoft Entra ID, Autorisierungscode mit PKCE)
@@ -85,8 +87,8 @@ async function zugriff() {
 }
 
 function abmelden() {
-  TOKEN = null; S = null; KONTO = null; ICH = null;
-  store.del(P + 'rt'); store.del(P + 'ich');
+  TOKEN = null; S = null; KONTO = null; ICH = null; PW = {};
+  store.del(P + 'rt'); store.del(P + 'ich'); store.del(P + 'nav');
   location.hash = '#/uebersicht'; render();
 }
 
@@ -172,14 +174,15 @@ async function laden() {
   try {
     const roh = K.lokal ? await ladeLokal() : await ladeSharePoint();
     if (!K.lokal && !KONTO) { try { const me = await graph('/me?$select=displayName,mail,userPrincipalName'); KONTO = { name: me.displayName, mail: (me.mail || me.userPrincipalName || '').toLowerCase() }; } catch { KONTO = null; } }
-    const team = (roh.team || []).map(({ pw, einladung, ...t }) => t); // Passwortdaten nie verwenden
+    PW = Object.fromEntries((roh.team || []).filter((t) => t.pw && t.pw.salz && t.pw.hash).map((t) => [t.id, t.pw]));
+    const team = (roh.team || []).map(({ pw, einladung, ...t }) => t); // Passwortdaten nur in PW
     const projekte = (roh.projekte || []).map((p) => ({ ...p, phase: Math.max(1, ...((p.ablauf || {}).freigaben || []).map((f) => +f.phase || 1)) }));
     // Demo: Termine als Abstand zu heute («tage»), damit die Fantasiedaten nicht veralten
     const plus = (t) => { const d = new Date(); d.setDate(d.getDate() + t); return d.toISOString().slice(0, 10); };
     const aufgaben = (roh.aufgaben || []).map((a) => (a.tage != null ? { ...a, termin: plus(a.tage) } : a));
     S = { team, projekte, aufgaben, geladen: new Date() };
     if (K.demo && !store.get(P + 'ich')) store.set(P + 'ich', 'mf');
-    ICH = personBestimmen();
+    ICH = K.demo ? personBestimmen() : navPerson();
   } finally { $('#neu').classList.remove('dreht'); }
 }
 
@@ -190,6 +193,67 @@ function personBestimmen() {
   const n = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
   const t = S.team.find((x) => x.email && n(x.email) === n(KONTO.mail)) || S.team.find((x) => n(x.name) === n(KONTO.name));
   return t ? t.id : null;
+}
+
+// ------------------------------------------------------------ Navigator-Anmeldung (gleiches Passwort wie am PC)
+// Prüfung wie server.py pw_pruefen: PBKDF2-HMAC-SHA256, 200'000 Runden, Salz als Hex, 32 Byte. Gültig 12 h wie die
+// Sitzung am PC; ungültig, sobald die Person deaktiviert ist oder ihr Passwort geändert/zurückgesetzt wurde.
+const PW_RUNDEN = 200000;
+const NAV_STUNDEN = 12;
+const hexZuBytes = (h) => new Uint8Array((h.match(/../g) || []).map((x) => parseInt(x, 16)));
+const bytesZuHex = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('');
+async function pwHash(pw, salz) {
+  const schluessel = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(pw)), 'PBKDF2', false, ['deriveBits']);
+  return bytesZuHex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: hexZuBytes(salz), iterations: PW_RUNDEN }, schluessel, 256));
+}
+function gleich(a, b) { // Vergleich ohne frühes Abbrechen
+  if (a.length !== b.length) return false;
+  let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+async function pwPruefen(pw, gespeichert) {
+  if (!gespeichert || !pw) return false;
+  return gleich(await pwHash(pw, gespeichert.salz), gespeichert.hash);
+}
+function navPerson() { // angemeldete Person, wenn die Anmeldung noch gilt
+  let n = null; try { n = JSON.parse(store.get(P + 'nav') || 'null'); } catch { n = null; }
+  const t = n && S.team.find((x) => x.id === n.id);
+  if (!t || t.inaktiv || !PW[t.id] || PW[t.id].hash.slice(0, 10) !== n.stempel || !(n.bis > Date.now())) return null;
+  return t.id;
+}
+const FEHLER = {}; // Person -> { n, bis } wie FEHLVERSUCHE am PC: nach 5 Fehlversuchen eine Minute warten
+async function navAnmelden(pid, pw) {
+  const f = FEHLER[pid] || { n: 0, bis: 0 };
+  if (f.bis > Date.now()) throw new Error('Zu viele Fehlversuche. Bitte eine Minute warten.');
+  const t = S.team.find((x) => x.id === pid && !x.inaktiv);
+  if (!t) throw new Error('Bitte Ihren Namen wählen.');
+  if (!PW[pid]) throw new Error('Für diese Person ist noch kein Zugang eingerichtet. Bitte zuerst im IBC Navigator am PC anmelden.');
+  if (!(await pwPruefen(pw, PW[pid]))) {
+    const n = f.n + 1;
+    FEHLER[pid] = n >= 5 ? { n: 0, bis: Date.now() + 60000 } : { n, bis: 0 };
+    throw new Error(n >= 5 ? 'Zu viele Fehlversuche. Bitte eine Minute warten.' : 'Passwort falsch.');
+  }
+  delete FEHLER[pid];
+  store.set(P + 'nav', JSON.stringify({ id: pid, stempel: PW[pid].hash.slice(0, 10), bis: Date.now() + NAV_STUNDEN * 3600 * 1000 }));
+  store.set(P + 'ich', pid);
+  ICH = pid;
+}
+function navAbmelden() { store.del(P + 'nav'); ICH = null; location.hash = '#/uebersicht'; render(); }
+
+function navLoginView() {
+  const vorschlag = store.get(P + 'ich') || personBestimmen() || '';
+  const aktive = S.team.filter((t) => !t.inaktiv);
+  return `<div class="anmelden"><span class="logo gross">ibc</span><h1>Anmelden</h1>
+    <p>Mit Ihrem Namen und Ihrem Passwort aus dem IBC Navigator – dasselbe wie am PC.</p>
+    <form id="nav-form" class="navlogin" autocomplete="on">
+      <label class="klein" for="nav-wer">Name</label>
+      <select id="nav-wer" name="username" autocomplete="username"><option value="">– bitte wählen –</option>${aktive.map((t) => `<option value="${esc(t.id)}" ${t.id === vorschlag ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
+      <label class="klein" for="nav-pw">Passwort</label>
+      <input type="password" id="nav-pw" name="password" autocomplete="current-password" required>
+      <button class="btn" id="nav-los" type="submit">Anmelden</button>
+      <p class="fehler" id="nav-fehler" role="alert"></p>
+    </form>
+    ${K.lokal ? '' : '<p class="klein">Passwort vergessen? Ein Administrator gibt Ihnen im Navigator am PC einen neuen Einladungscode.</p><button class="btn leer" id="abmelden">Microsoft-Konto abmelden</button>'}</div>`;
 }
 
 // ------------------------------------------------------------ Berechnungen (wie im Navigator)
@@ -237,6 +301,11 @@ function render() {
         <p class="klein">Mit Ihrem Geschäftskonto (wie bei Outlook und Teams).</p></div>`;
       $('#login').onclick = () => anmelden();
     } else main.innerHTML = '<p class="laden">Lade Daten aus SharePoint …</p>';
+    return;
+  }
+  if (!K.demo && !ICH) {
+    $('#tabs').hidden = true; $('#zurueck').hidden = true; $('#titel').textContent = 'IBC Navigator';
+    if (!$('#nav-form')) { main.innerHTML = navLoginView(); const f = $('#nav-wer').value ? $('#nav-pw') : $('#nav-wer'); f.focus(); }
     return;
   }
   $('#tabs').hidden = false;
@@ -369,13 +438,14 @@ function kontoView() {
   return `<section class="karte"><h2>Angemeldet</h2>
       ${K.demo ? '<p>Demo ohne Anmeldung. In der echten App meldet man sich mit dem Microsoft-Konto an, und die Daten kommen aus SharePoint.</p>'
         : K.lokal ? '<p>Testbetrieb mit lokalen Daten.</p>' : `<p><b>${esc(KONTO?.name || '–')}</b><br><span class="klein">${esc(KONTO?.mail || '')}</span></p>`}
-      <label class="klein" for="f-ich">Ich bin im Team</label>
+      ${K.demo ? `<label class="klein" for="f-ich">Ich bin im Team</label>
       <select id="f-ich"><option value="">– bitte wählen –</option>${S.team.filter((t) => !t.inaktiv).map((t) => `<option value="${esc(t.id)}" ${ICH === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
-      <p class="klein">Bestimmt «Meine Pendenzen». Wird automatisch über Name bzw. E-Mail zugeordnet.</p>
-      ${K.lokal ? '' : '<button class="btn leer" id="abmelden">Abmelden</button>'}</section>
+      <p class="klein">Bestimmt «Meine Pendenzen».</p>` : `<p><span class="klein">Im Navigator angemeldet als</span><br><b>${esc(name(ICH))}</b> <span class="klein">${esc(person(ICH)?.rolle || '')}</span></p>
+      <button class="btn leer" id="nav-ab">Person wechseln</button>`}
+      ${K.lokal || K.demo ? '' : '<button class="btn leer" id="abmelden">Ganz abmelden (auch Microsoft)</button>'}</section>
     <section class="karte"><h2>Über diese App</h2>
       <p class="klein">Nur lesen: Ändern, Erfassen und Einstellungen im IBC Navigator auf dem PC. Die Daten kommen bei jedem Öffnen frisch aus SharePoint
-        und werden auf dem iPhone nicht gespeichert. Die Anmeldung gilt 24 Stunden.</p>
+        und werden auf dem Handy nicht gespeichert. Die Microsoft-Anmeldung gilt 24 Stunden, die Navigator-Anmeldung 12 Stunden.</p>
       <p class="klein">Version ${VERSION_MOBIL}${ORT && !K.datenOrt ? `<br>Ordner-Kennung: <code id="ort">${esc(JSON.stringify(ORT))}</code>` : ''}</p></section>`;
 }
 
@@ -384,6 +454,16 @@ document.addEventListener('click', (e) => {
   const w = e.target.closest('[data-wer]');
   if (w) { UI.aufgWer = w.dataset.wer; UI.aufgUeber = true; }
   if (e.target.id === 'abmelden') abmelden();
+  if (e.target.id === 'nav-ab') navAbmelden();
+});
+document.addEventListener('submit', async (e) => {
+  if (e.target.id !== 'nav-form') return;
+  e.preventDefault();
+  const knopf = $('#nav-los'), fehler = $('#nav-fehler');
+  knopf.disabled = true; knopf.textContent = 'Prüfe …'; fehler.textContent = '';
+  try { await navAnmelden($('#nav-wer').value, $('#nav-pw').value); render(); } catch (x) {
+    fehler.textContent = x.message; knopf.disabled = false; knopf.textContent = 'Anmelden'; $('#nav-pw').select();
+  }
 });
 document.addEventListener('change', (e) => {
   if (e.target.id === 'f-wer') { UI.aufgWer = e.target.value; store.set(P + 'aufgWer', UI.aufgWer); render(); }

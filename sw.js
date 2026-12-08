@@ -1,7 +1,7 @@
 // Service Worker: nur der Programmcode wird zwischengespeichert (damit die App schnell startet).
 // Projektdaten werden NIE gespeichert – sie kommen bei jedem Öffnen frisch aus SharePoint.
 // Eigener Zwischenspeicher pro Bereich (Demo und App liegen auf derselben Domain)
-const CACHE = 'ibc-mobil-v2-' + self.registration.scope;
+const CACHE = 'ibc-mobil-v3-' + self.registration.scope;
 const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'konfig.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
