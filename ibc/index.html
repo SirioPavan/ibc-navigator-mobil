@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://login.microsoftonline.com https://graph.microsoft.com https://*.sharepoint.com https://*.svc.ms; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#2A2F32">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="IBC Navigator">
+<title>IBC Navigator</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="kopf">
+  <button id="zurueck" class="zurueck" hidden aria-label="Zurück">‹</button>
+  <div class="marke"><span class="logo">ibc</span><b id="titel">IBC Navigator</b></div>
+  <button id="neu" class="neu" aria-label="Aktualisieren" title="Aktualisieren">↻</button>
+</header>
+<main id="main"><p class="laden">Lade …</p></main>
+<nav class="tabs" id="tabs" hidden>
+  <a href="#/uebersicht" data-r="uebersicht"><span class="ic">◧</span>Übersicht</a>
+  <a href="#/projekte" data-r="projekte"><span class="ic">▤</span>Projekte</a>
+  <a href="#/aufgaben" data-r="aufgaben"><span class="ic">✓</span>Pendenzen<i id="badge"></i></a>
+  <a href="#/meldungen" data-r="meldungen"><span class="ic">🔔</span>Neu<i id="badge-mel"></i></a>
+  <a href="#/ich" data-r="ich"><span class="ic">◉</span>Konto</a>
+</nav>
+<div id="toast"></div>
+<script src="konfig.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

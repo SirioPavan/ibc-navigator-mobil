@@ -1,7 +1,7 @@
 // Service Worker: nur der Programmcode wird zwischengespeichert (damit die App schnell startet).
 // Projektdaten werden NIE gespeichert – sie kommen bei jedem Öffnen frisch aus SharePoint.
 // Eigener Zwischenspeicher pro Bereich (Demo und App liegen auf derselben Domain)
-const CACHE = 'ibc-mobil-v3-' + self.registration.scope;
+const CACHE = 'ibc-mobil-v4-' + self.registration.scope;
 const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'konfig.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
@@ -20,4 +20,14 @@ self.addEventListener('fetch', (e) => {
     if (r.ok) { const k = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, k)); }
     return r;
   }).catch(() => caches.match(e.request).then((r) => r || caches.match('index.html'))));
+});
+
+// Tippen auf eine Mitteilung: App öffnen (bzw. nach vorne holen) bei den Benachrichtigungen
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const ziel = (e.notification.data && e.notification.data.url) || self.registration.scope;
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((l) => {
+    const c = l.find((x) => x.url.startsWith(self.registration.scope));
+    return c ? c.navigate(ziel).then((x) => (x || c).focus()) : self.clients.openWindow(ziel);
+  }));
 });

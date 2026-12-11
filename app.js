@@ -1,9 +1,9 @@
 'use strict';
-/* IBC Navigator mobil – Web-App für iPhone und Android (zum Startbildschirm hinzufügen). Nur lesen.
+/* IBC Navigator mobil – Web-App für Android (und iPhone) (zum Startbildschirm hinzufügen). Nur lesen.
    Anmeldung in zwei Schritten: 1. Microsoft-Konto (OAuth 2.0 mit PKCE, ohne Bibliothek) für den Zugriff auf den
    SharePoint-Ordner des Navigators (Microsoft Graph), 2. Person und persönliches Navigator-Passwort wie am PC
    (PBKDF2-Prüfung gegen team.json im Gerät). Kein eigener Server; Daten werden nicht gespeichert. */
-const VERSION_MOBIL = '2026.12.08.1';
+const VERSION_MOBIL = '2026.12.11.1';
 const K = window.KONFIG || {};
 const P = K.demo ? 'ibc.demo.' : 'ibc.app.'; // eigener Speicher für Demo und App (gleiche Domain)
 
@@ -32,7 +32,8 @@ let S = null;          // { team, projekte, aufgaben, geladen }
 let ICH = null;        // Person im Team (id)
 let KONTO = null;      // Microsoft-Konto { name, mail }
 let PW = {};           // Passwort-Hashes aus team.json pro Person – nur im Speicher, nie gespeichert oder angezeigt
-let UI = { aufgWer: store.get(P + 'aufgWer') || 'ich', aufgUeber: false, suche: '' };
+let UI = { aufgWer: store.get(P + 'aufgWer') || 'ich', aufgUeber: false, suche: '', phase: store.get(P + 'phase') || '', archiv: false };
+let MEL_VORHER = null; // «gesehen bis» beim Öffnen der Benachrichtigungen (für die Marke «neu»)
 
 // ------------------------------------------------------------ Anmeldung (Microsoft Entra ID, Autorisierungscode mit PKCE)
 const SCOPE = 'openid profile offline_access User.Read Files.Read.All Sites.Read.All';
@@ -159,8 +160,17 @@ async function ladeSharePoint() {
     // Dateien, deren Name nicht zur id passt (OneDrive-Konfliktkopien), auslassen – wie im Navigator
     return (await parallel(l, async (k) => { const r = await jsonVon(d, k); return r && r.id === k.name.slice(0, -5) ? r : null; })).filter(Boolean);
   };
-  const [team, projekte, aufgaben] = await Promise.all([datei('team.json') ? jsonVon(d, datei('team.json')) : [], sammlung('projekte'), sammlung('aufgaben')]);
-  return { team, projekte, aufgaben };
+  // Benachrichtigungen der letzten 45 Tage (Dateiname N-JJMMTT…, wie im Navigator)
+  const meldungen = async () => {
+    const o = ordner('benachrichtigungen'); if (!o) return [];
+    const ab = new Date(Date.now() - 45 * 864e5), z = (n) => String(n).padStart(2, '0');
+    const grenze = 'N-' + z(ab.getFullYear() % 100) + z(ab.getMonth() + 1) + z(ab.getDate());
+    const l = (await kinder(d, o.id)).filter((k) => k.file && k.name.startsWith('N-') && k.name.endsWith('.json') && k.name >= grenze);
+    return (await parallel(l, (k) => jsonVon(d, k).catch(() => null))).filter(Boolean);
+  };
+  const [team, projekte, aufgaben, benachrichtigungen, gueltig] = await Promise.all([datei('team.json') ? jsonVon(d, datei('team.json')) : [],
+    sammlung('projekte'), sammlung('aufgaben'), meldungen().catch(() => []), datei('gueltig.json') ? jsonVon(d, datei('gueltig.json')).catch(() => ({})) : {}]);
+  return { team, projekte, aufgaben, benachrichtigungen, gueltig };
 }
 
 async function ladeLokal() {
@@ -180,7 +190,9 @@ async function laden() {
     // Demo: Termine als Abstand zu heute («tage»), damit die Fantasiedaten nicht veralten
     const plus = (t) => { const d = new Date(); d.setDate(d.getDate() + t); return d.toISOString().slice(0, 10); };
     const aufgaben = (roh.aufgaben || []).map((a) => (a.tage != null ? { ...a, termin: plus(a.tage) } : a));
-    S = { team, projekte, aufgaben, geladen: new Date() };
+    const meldungen = (roh.benachrichtigungen || []).map((m) => (m.tage != null ? { ...m, zeit: plus(m.tage) + ' 09:00' } : m))
+      .filter((m) => m && m.zeit).sort((a, b) => b.zeit.localeCompare(a.zeit));
+    S = { team, projekte, aufgaben, meldungen, gueltig: roh.gueltig || {}, geladen: new Date() };
     if (K.demo && !store.get(P + 'ich')) store.set(P + 'ich', 'mf');
     ICH = K.demo ? personBestimmen() : navPerson();
   } finally { $('#neu').classList.remove('dreht'); }
@@ -277,7 +289,14 @@ function kosten(p) {
   s.vorDatum = ks.length > 1 ? ks.at(-2).datum : null;
   return s;
 }
-const offen = (a) => a.status !== 'erledigt';
+const archiviert = (p) => !!(p && p.archiviert);
+const aktiveProjekte = () => S.projekte.filter((p) => !archiviert(p));
+// Offen = nicht erledigt und nicht in einem archivierten Projekt (wie im Navigator am PC)
+const offen = (a) => a.status !== 'erledigt' && !archiviert(projekt(a.projektId));
+const istGueltig = (pfad) => !!(S.gueltig || {})[pfad];
+const meineMeldungen = () => (ICH ? (S.meldungen || []).filter((m) => (m.an || []).includes(ICH)) : []);
+const gesehenBis = () => store.get(P + 'gesehen.' + ICH) || '';
+const neueMeldungen = () => meineMeldungen().filter((m) => m.zeit > gesehenBis());
 const ueberfaellig = (a) => offen(a) && a.termin && a.termin < heute();
 const abwKlasse = (x) => (x > 0.005 ? 'pos' : x < -0.005 ? 'neg' : '');
 
@@ -312,15 +331,19 @@ function render() {
   document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('aktiv', a.dataset.r === route || (route === 'projekt' && a.dataset.r === 'projekte')));
   const meine = ICH ? S.aufgaben.filter((a) => a.zustaendig === ICH && offen(a)) : [];
   $('#badge').textContent = meine.length || '';
-  const views = { uebersicht, projekte: projekteView, projekt: () => projektView(decodeURIComponent(arg || '')), aufgaben: aufgabenView, ich: kontoView };
-  $('#titel').textContent = { projekt: projekt(decodeURIComponent(arg || ''))?.name || 'Projekt', projekte: 'Projekte', aufgaben: 'Pendenzen', ich: 'Konto' }[route] || 'IBC Navigator';
+  if (route === 'meldungen' && render.route !== 'meldungen') MEL_VORHER = gesehenBis();
+  render.route = route;
+  if (route === 'meldungen' && meineMeldungen().length) store.set(P + 'gesehen.' + ICH, meineMeldungen()[0].zeit);
+  $('#badge-mel').textContent = neueMeldungen().length || '';
+  const views = { uebersicht, projekte: projekteView, projekt: () => projektView(decodeURIComponent(arg || '')), aufgaben: aufgabenView, meldungen: meldungenView, ich: kontoView };
+  $('#titel').textContent = { projekt: projekt(decodeURIComponent(arg || ''))?.name || 'Projekt', projekte: 'Projekte', aufgaben: 'Pendenzen', meldungen: 'Benachrichtigungen', ich: 'Konto' }[route] || 'IBC Navigator';
   main.innerHTML = (K.demo ? '<div class="demo">Demo mit Fantasiedaten – keine echten Projekte</div>' : '') + (views[route] || uebersicht)();
   if (route + arg !== render.zuletzt) window.scrollTo(0, 0);
   render.zuletzt = route + arg;
 }
 
 function uebersicht() {
-  const rows = S.projekte.map((p) => ({ p, k: kosten(p) })).filter((x) => x.k);
+  const rows = aktiveProjekte().map((p) => ({ p, k: kosten(p) })).filter((x) => x.k);
   const kv = rows.reduce((s, x) => s + x.k.kv, 0), pr = rows.reduce((s, x) => s + x.k.prognose, 0), za = rows.reduce((s, x) => s + x.k.zahlung, 0);
   const meine = ICH ? S.aufgaben.filter((a) => a.zustaendig === ICH && offen(a)).sort((a, b) => (a.termin || '9').localeCompare(b.termin || '9')) : [];
   const ueber = S.aufgaben.filter(ueberfaellig);
@@ -328,11 +351,12 @@ function uebersicht() {
   const std = new Date().getHours();
   return `<h1 class="gruss">${std < 11 ? 'Guten Morgen' : std < 18 ? 'Guten Tag' : 'Guten Abend'}${ICH ? ', ' + esc(name(ICH).split(' ')[0]) : ''}</h1>
     <div class="kpis">
-      <div class="kpi"><small>Projekte</small><b>${S.projekte.length}</b></div>
+      <div class="kpi"><small>Projekte</small><b>${aktiveProjekte().length}</b></div>
       <div class="kpi akzent"><small>Prognose</small><b>${mio(pr)}</b><span class="${abwKlasse(kv ? (pr - kv) / kv : 0)}">${proz(kv ? (pr - kv) / kv : 0)} ggü. KV</span></div>
       <div class="kpi"><small>Bezahlt</small><b>${Math.round(pr ? (za / pr) * 100 : 0)} %</b><span>CHF ${mio(za)}</span></div>
       <div class="kpi"><small>Meine offenen</small><b>${meine.length}</b><span class="${meine.filter(ueberfaellig).length ? 'pos' : ''}">${meine.filter(ueberfaellig).length} überfällig</span></div>
     </div>
+    ${neueMeldungen().length ? `<a class="karte hinweis-neu" href="#/meldungen">🔔 <b>${neueMeldungen().length} neue Benachrichtigung${neueMeldungen().length === 1 ? '' : 'en'}</b> <span>ansehen →</span></a>` : ''}
     ${ueberKarte(ueber)}
     <section class="karte"><h2>Meine nächsten Pendenzen</h2>
       ${ICH ? (meine.length ? meine.slice(0, 5).map(aufgabeZeile).join('') : '<p class="klein">Keine offenen Pendenzen.</p>')
@@ -360,26 +384,30 @@ function ueberKarte(ueber) {
 
 function projekteView() {
   const q = UI.suche.toLowerCase();
-  const rows = S.projekte.map((p) => ({ p, k: kosten(p) }))
+  const nArchiv = S.projekte.filter(archiviert).length;
+  const rows = S.projekte.filter((p) => (UI.archiv ? archiviert(p) : !archiviert(p)) && (!UI.phase || String(p.phase) === UI.phase))
+    .map((p) => ({ p, k: kosten(p) }))
     .filter(({ p }) => !q || `${p.name} ${p.projektNr}`.toLowerCase().includes(q))
     .sort((a, b) => (b.k?.abwP ?? -9) - (a.k?.abwP ?? -9));
   return `<input type="search" id="suche" placeholder="Projekt suchen" value="${esc(UI.suche)}" autocomplete="off">
+    <div class="filter"><select id="f-phase"><option value="">Alle Phasen</option>${[1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${UI.phase === String(n) ? 'selected' : ''}>Phase ${n} · ${esc(PHASEN[n])}</option>`).join('')}</select>
+      ${nArchiv ? `<label class="schalter"><input type="checkbox" id="f-archiv" ${UI.archiv ? 'checked' : ''}> nur archivierte Projekte (${nArchiv})</label>` : ''}</div>
     <div class="liste">${rows.map(({ p, k }) => `
       <a class="projekt" href="#/projekt/${encodeURIComponent(p.id)}">
-        <div class="t"><b>${esc(p.name)}</b><small>${esc(p.projektNr || '')} · Phase ${p.phase} ${esc(PHASEN[p.phase] || '')}</small></div>
+        <div class="t"><b>${esc(p.name)}</b><small>${esc(p.projektNr || '')} · Phase ${p.phase} ${esc(PHASEN[p.phase] || '')}${archiviert(p) ? ' · archiviert' : ''}</small></div>
         ${k ? `<div class="w"><b class="${abwKlasse(k.abwP)}">${proz(k.abwP)}</b><small>${mio(k.prognose)}</small></div>` : '<div class="w klein">ohne Kosten</div>'}
-      </a>`).join('') || '<p class="klein">Keine Projekte gefunden.</p>'}</div>`;
+      </a>`).join('') || `<p class="klein">Keine Projekte${UI.phase ? ' in Phase ' + UI.phase : ''} gefunden.</p>`}</div>`;
 }
 
 function projektView(id) {
   const p = projekt(id);
   if (!p) return '<p class="klein">Projekt nicht gefunden.</p>';
   const k = kosten(p);
-  const auf = S.aufgaben.filter((a) => a.projektId === p.id && offen(a)).sort((a, b) => (a.termin || '9').localeCompare(b.termin || '9'));
+  const auf = S.aufgaben.filter((a) => a.projektId === p.id && a.status !== 'erledigt').sort((a, b) => (a.termin || '9').localeCompare(b.termin || '9'));
   const ks = p.kostenstaende || [];
   const gruppen = ks.length ? ks.at(-1).gruppen.filter((g) => g.kv || g.prognose) : [];
   const maxG = Math.max(1, ...gruppen.map((g) => Math.max(g.kv || 0, g.prognose || 0)));
-  return `<div class="pkopf"><div class="klein">${esc(p.projektNr || '')}${p.leitung ? ' · Leitung ' + esc(name(p.leitung)) : ''}</div>
+  return `${archiviert(p) ? `<div class="archiv">Archiviert seit ${datum(p.archiviert)} – erscheint nicht in Übersicht und Listen.</div>` : ''}<div class="pkopf"><div class="klein">${esc(p.projektNr || '')}${p.leitung ? ' · Leitung ' + esc(name(p.leitung)) : ''}</div>
       <div class="phasen">${[1, 2, 3, 4, 5].map((n) => `<span class="${n < p.phase ? 'fertig' : n === p.phase ? 'jetzt' : ''}" title="${esc(PHASEN[n])}">${n}</span>`).join('')}
         <b>${esc(PHASEN[p.phase] || '')}</b></div></div>
     ${k ? `<div class="kpis">
@@ -398,18 +426,21 @@ function projektView(id) {
         <div class="gk"><b>${esc(g.bkp)} ${esc(g.bez || '')}</b><span class="${abwKlasse(g.kv ? a : 0)}">${g.kv ? proz(a) : ''}</span></div>
         <div class="gb"><i class="kv" style="width:${(g.kv / maxG) * 100}%"></i><i class="pr ${g.kv && g.prognose > g.kv * 1.005 ? 'hoch' : ''}" style="width:${(g.prognose / maxG) * 100}%"></i></div>
         <div class="gw klein">${chf(g.kv)} → <b>${chf(g.prognose)}</b></div></div>`; }).join('')}</section>` : '<p class="klein">Noch kein Baukostenstand.</p>'}
+    ${verkaufKarte(p)}
     <section class="karte"><h2>Offene Pendenzen <span class="klein">${auf.length}</span></h2>${auf.map(aufgabeZeile).join('') || '<p class="klein">Keine.</p>'}</section>`;
 }
 
 function aufgabeZeile(a) {
-  const p = projekt(a.projektId);
+  const p = projekt(a.projektId), ua = a.unteraufgaben || [];
   return `<details class="aufgabe ${a.prio === 'hoch' ? 'hoch' : ''}"><summary>
-      ${avatar(a.zustaendig)}<div class="t"><b>${esc(a.titel)}</b><small>${esc(p?.name || 'ohne Projekt')}${a.status === 'in Arbeit' ? ' · in Arbeit' : ''}</small></div>
+      ${avatar(a.zustaendig)}<div class="t"><b>${esc(a.titel)}</b><small>${esc(p?.name || 'ohne Projekt')}${a.status === 'in Arbeit' ? ' · in Arbeit' : ''}${ua.length ? ` · ☑ ${ua.filter((u) => u.erledigt).length}/${ua.length}` : ''}${(a.dateien || []).length ? ` · 📎${a.dateien.length}` : ''}</small></div>
       <div class="w ${ueberfaellig(a) ? 'pos' : ''}">${a.termin ? datum(a.termin) : ''}</div></summary>
     <div class="detail">
       <div><span class="klein">Zuständig</span> ${esc(name(a.zustaendig) || '–')}</div>
       ${a.phase ? `<div><span class="klein">Phase</span> ${a.phase} ${esc(PHASEN[a.phase] || '')}</div>` : ''}
       ${a.notiz ? `<p>${esc(a.notiz)}</p>` : ''}
+      ${ua.length ? `<ul class="ua">${ua.map((u) => `<li class="${u.erledigt ? 'fertig' : ''}"><span>${u.erledigt ? '☑' : '☐'}</span> ${esc(u.text)}${u.erledigt && u.von ? ` <small>· ${esc(u.von)}</small>` : ''}</li>`).join('')}</ul>` : ''}
+      ${(a.dateien || []).length ? `<div class="dateien">${a.dateien.slice().sort((x, y) => istGueltig(y) - istGueltig(x)).map(dateiKnopf).join('')}</div>` : ''}
       ${(a.verlauf || []).slice(-3).reverse().map((v) => `<div class="klein">${esc(v.zeit)} · ${esc(v.wer)}: ${esc(v.was)}</div>`).join('')}
       ${p ? `<a href="#/projekt/${encodeURIComponent(p.id)}" class="klein">Zum Projekt →</a>` : ''}
     </div></details>`;
@@ -434,6 +465,80 @@ function aufgabenView() {
     <section class="karte">${l.map(aufgabeZeile).join('') || '<p class="klein">Keine offenen Pendenzen.</p>'}</section>`;
 }
 
+function verkaufKarte(p) {
+  const e = p.einheiten || [], neben = p.nebenobjekte || [];
+  if (!e.length) return '';
+  const n = (s) => e.filter((x) => (x.status || 'frei') === s).length;
+  const frei = e.filter((x) => (x.status || 'frei') === 'frei').reduce((s, x) => s + (x.preis || 0), 0);
+  return `<section class="karte"><h2>Verkauf <span class="klein">${e.length} Einheiten</span></h2>
+    <div class="vk"><span class="frei">frei <b>${n('frei')}</b></span><span class="reserviert">reserviert <b>${n('reserviert')}</b></span><span class="verkauft">verkauft <b>${n('verkauft')}</b></span></div>
+    ${frei ? `<p class="klein">Angebotswert frei: CHF ${mio(frei)}</p>` : ''}
+    ${e.map((x) => `<div class="zeile"><div class="t"><b>${esc(x.nr)} · ${esc(x.typ || '–')}</b><small>${esc(x.geschoss || '')}${x.zimmer ? ' · ' + esc(x.zimmer) + ' Zi.' : ''}${x.hnf ? ' · ' + esc(x.hnf) + ' m²' : ''}${x.kaeufer ? ' · ' + esc(x.kaeufer) : ''}</small></div>
+      <div class="w"><b>${x.preis ? chf(x.preis) : '–'}</b><small class="st ${esc(x.status || 'frei')}">${esc(x.status || 'frei')}</small></div></div>`).join('')}
+    ${neben.length ? `<h3>Nebenobjekte</h3>${neben.map((x) => `<div class="zeile"><div class="t"><b>${esc(x.bez)}</b><small>${esc(x.anzahl)} Stück</small></div><div class="w"><b>${x.preis ? chf(x.preis) : '–'}</b><small>pro Stück</small></div></div>`).join('')}` : ''}
+    ${p.verkaufsliste ? `<p class="klein">Quelle: ${esc(String(p.verkaufsliste.pfad || '').split('/').pop())}${p.verkaufsliste.eingelesen ? ', eingelesen ' + esc(p.verkaufsliste.eingelesen.slice(0, 10).split('-').reverse().join('.')) : ''}</p>` : ''}</section>`;
+}
+
+function dateiKnopf(pfad) {
+  const nm = String(pfad).split('/').pop();
+  return `<button type="button" class="datei ${istGueltig(pfad) ? 'gueltig' : ''}" data-datei="${esc(pfad)}" title="${istGueltig(pfad) ? 'Gültige Fassung' : ''}">${istGueltig(pfad) ? '★' : '📄'} ${esc(nm)}</button>`;
+}
+
+// Dateien nur ansehen: über Microsoft Graph die Web-Adresse holen und im Browser bzw. in der Office-App öffnen.
+// Dafür braucht konfig.js «bibliothek»: { '<oberster Ordner der Wissensbibliothek>': Freigabelink oder { driveId, itemId } }.
+async function dateiOeffnen(pfad) {
+  if (K.lokal) return toast('In der Demo lassen sich keine Dateien öffnen. In der echten App öffnet sich hier die Datei.', '', 6000);
+  const [wurzel, ...rest] = String(pfad).split('/');
+  let ort = (K.bibliothek || {})[wurzel];
+  if (!ort) return toast('Diese Ablage ist für das Handy nicht eingerichtet – Datei bitte am PC öffnen.', 'warn', 6000);
+  const fenster = window.open('', '_blank');
+  try {
+    if (typeof ort === 'string') { // Freigabelink des Ordners: einmal in eine Kennung übersetzen
+      const it = await graph(`/shares/${shareId(ort)}/driveItem?$select=id,parentReference`);
+      ort = K.bibliothek[wurzel] = { driveId: it.parentReference.driveId, itemId: it.id };
+    }
+    const item = await graph(`/drives/${ort.driveId}/items/${ort.itemId}:/${rest.map(encodeURIComponent).join('/')}?$select=webUrl`);
+    if (fenster) fenster.location.href = item.webUrl; else location.href = item.webUrl;
+  } catch (e) {
+    if (fenster) fenster.close();
+    toast(e.status === 404 ? 'Datei nicht gefunden – verschoben oder gelöscht?' : e.status === 403 ? 'Kein Zugriff auf diese Datei.' : e.message, 'err', 6000);
+  }
+}
+
+const MEL_SYMBOL = { zugewiesen: '👤', erledigt: '✅', status: '↻', termin: '📅', projekt: '📁' };
+function meldungenView() {
+  const l = meineMeldungen();
+  const recht = 'Notification' in window ? Notification.permission : 'nicht';
+  return `<section class="karte">${l.length ? l.map((m) => {
+      const a = S.aufgaben.find((x) => x.id === m.aufgabeId), p = projekt(m.projektId);
+      return `<div class="zeile meldung"><div class="t"><b>${m.zeit > (MEL_VORHER || '') ? '<span class="neu">neu</span> ' : ''}${MEL_SYMBOL[m.art] || '•'} ${esc(m.titel)}</b>
+        <small>${esc(m.text)} · ${esc(m.von || '')}, ${datum(m.zeit.slice(0, 10))} ${esc(m.zeit.slice(11, 16))}${p ? ' · ' + esc(p.name) : ''}${a ? '' : ' · (gelöscht)'}</small></div></div>`;
+    }).join('') : '<p class="klein">Keine Benachrichtigungen in den letzten 45 Tagen.</p>'}</section>
+    <section class="karte"><h2>Mitteilungen auf dem Handy</h2>
+      <p class="klein">Wenn Pendenzen Ihnen zugewiesen, verschoben oder erledigt werden. Das Handy meldet sich, sobald die App geöffnet oder
+        aktualisiert wird (alle 5 Minuten, solange sie offen ist). Bei ganz geschlossener App kommt keine Mitteilung – dafür bräuchte es einen eigenen Server.</p>
+      ${recht === 'default' ? '<button class="btn" id="mitteilungen">Mitteilungen einschalten</button>'
+        : recht === 'granted' ? '<p class="klein"><b>Mitteilungen sind eingeschaltet.</b></p>'
+        : recht === 'denied' ? '<p class="klein">Mitteilungen sind gesperrt. Einschalten in Chrome: ⋮ → Einstellungen → Website-Einstellungen → Benachrichtigungen.</p>'
+        : '<p class="klein">Dieser Browser kann keine Mitteilungen anzeigen.</p>'}</section>`;
+}
+
+// Neue Benachrichtigungen als Mitteilung des Handys (nur einmal pro Benachrichtigung)
+async function mitteilen() {
+  if (!S || !ICH || !('Notification' in window) || Notification.permission !== 'granted') return;
+  const schl = P + 'gemeldet.' + ICH, bis = store.get(schl);
+  const l = neueMeldungen().filter((m) => m.zeit > (bis || ''));
+  if (meineMeldungen().length) store.set(schl, meineMeldungen()[0].zeit);
+  if (!bis || !l.length) return; // erstes Mal: nur merken, nicht alles Alte melden
+  const titel = l.length === 1 ? l[0].titel : `${l.length} neue Benachrichtigungen`;
+  const text = l.length === 1 ? `${l[0].text} · ${l[0].von || ''}` : l.slice(0, 3).map((m) => m.titel).join(' · ');
+  try {
+    const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+    if (reg) await reg.showNotification(titel, { body: text, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png', tag: 'ibc-meldungen', data: { url: location.href.split('#')[0] + '#/meldungen' } });
+    else new Notification(titel, { body: text, icon: 'icons/icon-192.png' });
+  } catch { /* ohne Mitteilung weiter */ }
+}
+
 function kontoView() {
   return `<section class="karte"><h2>Angemeldet</h2>
       ${K.demo ? '<p>Demo ohne Anmeldung. In der echten App meldet man sich mit dem Microsoft-Konto an, und die Daten kommen aus SharePoint.</p>'
@@ -455,6 +560,9 @@ document.addEventListener('click', (e) => {
   if (w) { UI.aufgWer = w.dataset.wer; UI.aufgUeber = true; }
   if (e.target.id === 'abmelden') abmelden();
   if (e.target.id === 'nav-ab') navAbmelden();
+  const d = e.target.closest('[data-datei]');
+  if (d) dateiOeffnen(d.dataset.datei);
+  if (e.target.id === 'mitteilungen') Notification.requestPermission().then(() => { mitteilen(); render(); });
 });
 document.addEventListener('submit', async (e) => {
   if (e.target.id !== 'nav-form') return;
@@ -468,6 +576,8 @@ document.addEventListener('submit', async (e) => {
 document.addEventListener('change', (e) => {
   if (e.target.id === 'f-wer') { UI.aufgWer = e.target.value; store.set(P + 'aufgWer', UI.aufgWer); render(); }
   if (e.target.id === 'f-ueber') { UI.aufgUeber = e.target.checked; render(); }
+  if (e.target.id === 'f-phase') { UI.phase = e.target.value; store.set(P + 'phase', UI.phase); render(); }
+  if (e.target.id === 'f-archiv') { UI.archiv = e.target.checked; render(); }
   if (e.target.id === 'f-ich') { ICH = e.target.value || null; if (ICH) store.set(P + 'ich', ICH); else store.del(P + 'ich'); toast('Gespeichert'); render(); }
 });
 document.addEventListener('input', (e) => {
@@ -483,8 +593,11 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && S && Date.now() - S.geladen > 5 * 60 * 1000) aktualisieren();
 });
 
+// Solange die App offen ist, alle 5 Minuten frisch laden (neue Benachrichtigungen)
+setInterval(() => { if (S && document.visibilityState === 'visible' && Date.now() - S.geladen > 4.5 * 60 * 1000) aktualisieren(); }, 60 * 1000);
+
 async function aktualisieren(meldung) {
-  try { await laden(); render(); if (meldung) toast('Aktualisiert'); } catch (e) {
+  try { await laden(); render(); mitteilen(); if (meldung) toast('Aktualisiert'); } catch (e) {
     if (e instanceof AnmeldungNoetig) { S = null; render(); return; }
     toast(e.message, 'err', 8000);
     if (!S) $('#main').innerHTML = `<div class="leer"><h2>Daten nicht erreichbar</h2><p>${esc(e.message)}</p><button class="btn" id="nochmal">Erneut versuchen</button></div>`;

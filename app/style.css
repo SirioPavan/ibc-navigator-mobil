@@ -113,3 +113,26 @@ code{background:#fff;padding:1px 4px;border-radius:4px}
 .navlogin label{margin-top:8px}
 .navlogin .btn{margin-top:16px}
 .navlogin .fehler{color:#c0392b;min-height:1.2em;margin:6px 0 0;text-align:center}
+
+/* Ausbau Dezember: Verkauf, Unteraufgaben, Dateien, Benachrichtigungen, Archiv */
+.ua{list-style:none;margin:4px 0;padding:0}
+.ua li{padding:3px 0;font-size:14px}
+.ua li.fertig{color:var(--grau,#888);text-decoration:line-through}
+.ua small{text-decoration:none}
+.dateien{display:flex;flex-direction:column;gap:6px;margin:6px 0}
+.datei{display:block;text-align:left;width:100%;padding:9px 10px;border:1px solid var(--linie);border-radius:8px;background:#fff;font:inherit;font-size:14px;color:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.datei.gueltig{border-color:var(--orange);font-weight:600}
+.vk{display:flex;gap:8px;margin:2px 0 8px;flex-wrap:wrap}
+.vk span{flex:1;min-width:90px;padding:8px;border-radius:8px;background:#f2f2f2;font-size:13px}
+.vk span b{display:block;font-size:20px}
+.vk .reserviert{background:#fdf0dc}
+.vk .verkauft{background:#e3f1e6}
+.st{text-transform:none}
+.st.reserviert{color:#b26a00}
+.st.verkauft{color:#2e7d32}
+.karte h3{font-size:14px;margin:14px 0 2px}
+.archiv{background:#fdf0dc;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:14px}
+.hinweis-neu{display:flex;align-items:center;gap:8px;text-decoration:none;color:inherit}
+.hinweis-neu span{margin-left:auto;color:var(--orange);font-size:14px}
+.meldung .neu{background:var(--orange);color:#fff;border-radius:6px;padding:1px 6px;font-size:11px;vertical-align:middle}
+.filter select{margin-bottom:8px}
